@@ -1,0 +1,72 @@
+name: Build Unity test IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      memory_debug:
+        description: Enable native memory diagnostics
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      HUSK_UNITY_TEST_IPA: '1'
+      HUSK_TEST_MEMORY_DEBUG: ${{ inputs.memory_debug && '1' || '0' }}
+      DD: ${{ runner.temp }}/husk-derived-data
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build tools
+        run: |
+          set -euo pipefail
+          test -d /Applications/Xcode_26.3.app
+          # The upstream ANGLE script clears its environment; select Xcode for
+          # the ephemeral runner rather than relying on DEVELOPER_DIR alone.
+          sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
+          brew install meson ninja pkgconf xcodegen qemu cmake
+          rustup target add aarch64-apple-ios
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          test -x /opt/homebrew/bin/meson && test -x /opt/homebrew/bin/ninja
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Stage Android resources and build current Java framework
+        run: |
+          set -euo pipefail
+          reference="$RUNNER_TEMP/Husk-3.4.tipa"
+          curl --fail --location --retry 3 -o "$reference" \
+            https://github.com/Leviidev/Husk/releases/download/3.4/Husk.tipa
+          echo "a7da6cb58b999ff29b25a61c088a49ffad4ab3b6516aaf96997093bd0b8fa752  $reference" | shasum -a 256 -c -
+          python3 .github/scripts/unity_test_ipa.py stage "$reference"
+          export HUSK_JDK="$JAVA_HOME"
+          export HUSK_D8="$RUNNER_TEMP/r8-8.5.35.jar"
+          curl --fail --location --retry 3 -o "$HUSK_D8" \
+            https://storage.googleapis.com/r8-releases/raw/8.5.35/r8.jar
+          echo "cb112407ef132dfcb1e5e1a9d4e6fefa89807822e65a9ffbdbb68ee442985405  $HUSK_D8" | shasum -a 256 -c -
+          bash src/java-framework/build.sh build/java-runtime/husk-framework.dex
+      - name: Build and ad-hoc sign Unity test IPA
+        run: bash scripts/ci_build.sh "$GITHUB_WORKSPACE/build/Husk-Unity-Test.ipa"
+      - name: Verify packed IPA layout, linkage and entitlements
+        run: python3 .github/scripts/unity_test_ipa.py verify build/Husk-Unity-Test.tipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Husk-Unity-Test-${{ github.run_id }}
+          path: build/Husk-Unity-Test.tipa
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Husk-Unity-Test-build-logs-${{ github.run_id }}
+          path: |
+            build/logs/
+            ${{ env.DD }}/build.log
+          if-no-files-found: ignore

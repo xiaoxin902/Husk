@@ -54,7 +54,30 @@ fi
 # and nothing was regenerating it. A new file was therefore silently absent from
 # the target, and the only symptom was "cannot find X in scope" for a type that
 # is plainly right there on disk.
-if command -v xcodegen >/dev/null 2>&1; then
+PROJECT="$HUSK_ROOT/src/app/Husk.xcodeproj"
+TEST_FLAGS=()
+if [[ "${HUSK_UNITY_TEST_IPA:-0}" == 1 ]]; then
+    [[ "$TROLLSTORE" == true ]] || { echo "Unity test mode requires --trollstore" >&2; exit 1; }
+    [[ "${HUSK_TEST_MEMORY_DEBUG:-1}" =~ ^[01]$ ]] || { echo "HUSK_TEST_MEMORY_DEBUG must be 0 or 1" >&2; exit 1; }
+    ( cd "$HUSK_ROOT/src/app"
+      spec="$(mktemp "$PWD/.husk-unity-test.XXXXXX")"
+      trap 'rm -f "${spec:?}"' EXIT
+      # Keep the generated project beside project.yml so relative source and
+      # library paths are unchanged. PS4 is embed-only; no stub is needed.
+      awk '
+        /^name: Husk$/ { print "name: HuskUnityTest"; next }
+        /- framework: .*\/libhuskps4\.dylib$/ { removed++; skip=3; next }
+        skip { skip--; next }
+        { print }
+        END { if (removed != 1) exit 1 }
+      ' project.yml > "${spec:?}"
+      mv "${spec:?}" "${spec:?}.yml"
+      spec="${spec:?}.yml"
+      xcodegen generate --quiet --spec "$spec"
+    )
+    PROJECT="$HUSK_ROOT/src/app/HuskUnityTest.xcodeproj"
+    TEST_FLAGS=("GCC_PREPROCESSOR_DEFINITIONS=\$(inherited) HUSK_TL_MEMORY_DEBUG=${HUSK_TEST_MEMORY_DEBUG:-1}")
+elif command -v xcodegen >/dev/null 2>&1; then
     echo "==> regenerating the project from project.yml"
     (cd "$HUSK_ROOT/src/app" && xcodegen generate --quiet)
 else
@@ -62,9 +85,10 @@ else
 fi
 
 echo "==> building"
-xcodebuild -project "$HUSK_ROOT/src/app/Husk.xcodeproj" -scheme Husk \
+xcodebuild -project "$PROJECT" -scheme Husk \
     -sdk iphoneos -configuration Release -derivedDataPath "$DD" \
     CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+    ${TEST_FLAGS[@]+"${TEST_FLAGS[@]}"} \
     build 2>&1 | tee "$DD/build.log" | grep -E "error:|BUILD (SUCCEEDED|FAILED)" || true
 
 # A failed build used to sail straight past this: the previous .app is still in
@@ -137,7 +161,9 @@ fi
 # @rpath/libANGLE-shared.dylib". Everything else in this validation passed. A
 # check that covers one of two required libraries is a check that reports
 # success on a bundle that cannot launch.
-for lib in libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib libhuskps4.dylib; do
+REQUIRED_LIBS=(libqemu-aarch64-softmmu.dylib libANGLE-shared.dylib)
+if [[ "${HUSK_UNITY_TEST_IPA:-0}" != 1 ]]; then REQUIRED_LIBS+=(libhuskps4.dylib); fi
+for lib in "${REQUIRED_LIBS[@]}"; do
     if [ ! -f "$APP/Frameworks/$lib" ]; then
         echo "  MISSING  Frameworks/$lib" >&2
         rc=1

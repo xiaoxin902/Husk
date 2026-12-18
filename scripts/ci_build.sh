@@ -53,5 +53,9 @@ step "on-device pairing (Rust)"
 
 step "app + IPA"
 mkdir -p "$(dirname "$OUT")"
-./scripts/package_ipa.sh "$OUT"
-./scripts/package_ipa.sh --trollstore "${OUT%.ipa}.tipa"
+if [[ "${HUSK_UNITY_TEST_IPA:-0}" == 1 ]]; then
+    ./scripts/package_ipa.sh --trollstore "${OUT%.ipa}.tipa"
+else
+    ./scripts/package_ipa.sh "$OUT"
+    ./scripts/package_ipa.sh --trollstore "${OUT%.ipa}.tipa"
+fi

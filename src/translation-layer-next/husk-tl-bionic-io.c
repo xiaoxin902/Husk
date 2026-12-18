@@ -9,6 +9,7 @@
  */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-bionic.h"
+#include "husk-tl-memory-debug.h"
 const char *tl_ld_main_apk(void);
 bool tl_ld_aot_contains(const void *addr);
 bool tl_ld_covers(const void *addr, size_t bytes);
@@ -1115,6 +1116,27 @@ static struct { uintptr_t addr; size_t len; } g_anon[MAX_ANON];
 static int g_nanon;
 static pthread_mutex_t g_anon_lock = PTHREAD_MUTEX_INITIALIZER;
 
+#if HUSK_TL_MEMORY_DEBUG
+#include <stdatomic.h>
+/* Process-lifetime counters. Untracked bytes count the full requested length
+ * only when DONTNEED has no intersection with the anonymous table. */
+static _Atomic unsigned long long g_adv_requests, g_adv_done, g_adv_failed;
+static _Atomic unsigned long long g_adv_noop_hint, g_adv_noop_raw;
+static _Atomic unsigned long long g_adv_untracked, g_adv_untracked_bytes;
+static _Atomic unsigned long long g_anon_add_drops, g_anon_split_drops;
+static _Atomic unsigned long long g_remap_requests, g_remap_copy_peak;
+#define MM_ADD(field, n) atomic_fetch_add_explicit(&(field), (n), memory_order_relaxed)
+#define MM_GET(field) atomic_load_explicit(&(field), memory_order_relaxed)
+
+void tl_mm_debug_sample(void)
+{
+    tl_log_line("memdiag mm lifetime: madvise_requests=%llu dontneed_remap_ok=%llu dontneed_vm_error=%llu hint_noop=%llu raw_noop=%llu dontneed_no_overlap=%llu dontneed_no_overlap_request_B=%llu anon_add_drop=%llu anon_split_drop=%llu mremap_requests=%llu mremap_copy_peak_B=%llu",
+                MM_GET(g_adv_requests), MM_GET(g_adv_done), MM_GET(g_adv_failed),
+                MM_GET(g_adv_noop_hint), MM_GET(g_adv_noop_raw), MM_GET(g_adv_untracked), MM_GET(g_adv_untracked_bytes),
+                MM_GET(g_anon_add_drops), MM_GET(g_anon_split_drops), MM_GET(g_remap_requests), MM_GET(g_remap_copy_peak));
+}
+#endif
+
 static void anon_remove(uintptr_t addr, size_t len);
 
 static void anon_add(void *addr, size_t len)
@@ -1122,6 +1144,9 @@ static void anon_add(void *addr, size_t len)
     anon_remove((uintptr_t)addr, len);                       /* replace what this overlaps, keeping the parts outside it */
     pthread_mutex_lock(&g_anon_lock);
     if (g_nanon < MAX_ANON) { g_anon[g_nanon].addr = (uintptr_t)addr; g_anon[g_nanon].len = len; g_nanon++; }
+#if HUSK_TL_MEMORY_DEBUG
+    else MM_ADD(g_anon_add_drops, 1);
+#endif
     pthread_mutex_unlock(&g_anon_lock);
 }
 
@@ -1138,6 +1163,9 @@ static void anon_remove(uintptr_t addr, size_t len)
         if (left) {
             g_anon[i].len = left;
             if (right && g_nanon < MAX_ANON) { g_anon[g_nanon].addr = right_a; g_anon[g_nanon].len = right; g_nanon++; }
+#if HUSK_TL_MEMORY_DEBUG
+            else if (right) MM_ADD(g_anon_split_drops, 1);
+#endif
         } else if (right) {
             g_anon[i].addr = right_a; g_anon[i].len = right;
         } else {
@@ -1160,26 +1188,50 @@ static size_t anon_total(void)
 static void anon_zap(uintptr_t addr, size_t len)
 {
     uintptr_t end = addr + len;
+#if HUSK_TL_MEMORY_DEBUG
+    bool overlap = false, remapped = false, failed = false;
+#endif
     pthread_mutex_lock(&g_anon_lock);
     for (int i = 0; i < g_nanon; i++) {
         uintptr_t a = g_anon[i].addr > addr ? g_anon[i].addr : addr;
         uintptr_t e = g_anon[i].addr + g_anon[i].len < end ? g_anon[i].addr + g_anon[i].len : end;
         if (a >= e) continue;
+#if HUSK_TL_MEMORY_DEBUG
+        overlap = true;
+#endif
         for (uintptr_t p = a & ~(uintptr_t)16383; p < e;) {           /* walk the regions in the range */
             vm_address_t ra = p; vm_size_t rs = 0;
             vm_region_basic_info_data_64_t info; mach_msg_type_number_t cnt = VM_REGION_BASIC_INFO_COUNT_64; mach_port_t obj;
-            if (vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) break;
+            if (vm_region_64(mach_task_self(), &ra, &rs, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &cnt, &obj) != KERN_SUCCESS) {
+#if HUSK_TL_MEMORY_DEBUG
+                failed = true;
+#endif
+                break;
+            }
             if (ra > p) { p = ra; continue; }
             uintptr_t re = ra + rs < e ? ra + rs : e;
             if (tl_ld_covers((const void *)(uintptr_t)p, re - p) || tl_xmem_contains((const void *)(uintptr_t)p)) {
                 p = re; continue;
             }
             int prot = (info.protection & VM_PROT_READ ? PROT_READ : 0) | (info.protection & VM_PROT_WRITE ? PROT_WRITE : 0);
+#if HUSK_TL_MEMORY_DEBUG
+            if (mmap((void *)p, re - p, prot, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == MAP_FAILED) failed = true;
+            else remapped = true;
+#else
             mmap((void *)p, re - p, prot, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+#endif
             p = re;
         }
     }
     pthread_mutex_unlock(&g_anon_lock);
+#if HUSK_TL_MEMORY_DEBUG
+    if (!overlap) {
+        MM_ADD(g_adv_untracked, 1);
+        MM_ADD(g_adv_untracked_bytes, len);
+    }
+    if (failed) MM_ADD(g_adv_failed, 1);
+    else if (remapped) MM_ADD(g_adv_done, 1);
+#endif
 }
 
 const char *tl_ld_symbol_at(const void *addr, const char **lib_name, const void **sym_addr);
@@ -1582,6 +1634,10 @@ static int b_mprotect(void *a, size_t l, int prot)
 static int b_madvise(void *a, size_t l, int adv)
 {
     mm_trace("madvise", a, l, adv, 0);
+#if HUSK_TL_MEMORY_DEBUG
+    MM_ADD(g_adv_requests, 1);
+    if (adv != 4) MM_ADD(g_adv_noop_hint, 1);
+#endif
     if (adv == 4) { anon_zap((uintptr_t)a, l); return 0; }  /* MADV_DONTNEED: zero-fill on next touch */
     return 0;                                                /* the rest are hints */
 }
@@ -1589,10 +1645,19 @@ static void *b_mremap(void *old, size_t olds, size_t news, int flags, void *newa
 {
     mm_trace("mremap", old, olds, (long)news, flags);
     (void)flags; (void)newaddr;
+#if HUSK_TL_MEMORY_DEBUG
+    MM_ADD(g_remap_requests, 1);
+#endif
     void *n = mmap(NULL, news, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (n == MAP_FAILED) { tl_set_guest_errno(12); return (void *)-1; }
     anon_add(n, news);
-    memcpy(n, old, olds < news ? olds : news);
+    size_t copied = olds < news ? olds : news;
+    memcpy(n, old, copied);
+#if HUSK_TL_MEMORY_DEBUG
+    unsigned long long peak = MM_GET(g_remap_copy_peak);
+    while (copied > peak && !atomic_compare_exchange_weak_explicit(
+               &g_remap_copy_peak, &peak, copied, memory_order_relaxed, memory_order_relaxed)) {}
+#endif
     munmap(old, olds);
     anon_remove((uintptr_t)old, olds);
     return n;
@@ -1940,7 +2005,12 @@ static long linux_syscall_impl(long a0, long a1, long a2, long a3, long a4, long
     case 278: arc4random_buf((void *)a0, (size_t)a1); return a1;                        /* getrandom */
     case 283: return 0;                                                                 /* membarrier */
     case 134: case 135: return 0;                                                       /* rt_sigaction, rt_sigprocmask: accepted */
-    case 233: return 0;                                                                 /* madvise */
+    case 233:                                                                            /* madvise: existing no-op */
+#if HUSK_TL_MEMORY_DEBUG
+        MM_ADD(g_adv_requests, 1);
+        MM_ADD(g_adv_noop_raw, 1);
+#endif
+        return 0;
     case 122: case 123: return 0;                                                       /* sched_setaffinity / getaffinity */
     case 167: return 0;                                                                 /* prctl */
     case 160: { int tl_bionic_uname(void *); return tl_bionic_uname((void *)a0); }    /* uname: filled in, as the libc call is */

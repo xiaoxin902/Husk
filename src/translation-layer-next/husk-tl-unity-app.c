@@ -20,6 +20,10 @@
 #endif
 
 #include "husk-tl-bionic.h"
+#include "husk-tl-memory-debug.h"
+#if HUSK_TL_MEMORY_DEBUG
+#include <mach/mach.h>
+#endif
 #include "husk-tl-internal.h"
 #include "husk-tl-jni.h"
 #include "husk-tl-ld.h"
@@ -160,6 +164,36 @@ static void guest_exit(int status)
     pthread_exit(NULL);
 }
 
+#if HUSK_TL_MEMORY_DEBUG
+static void memory_debug_sample(unsigned long frames)
+{
+    task_vm_info_data_t vm = {0};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    kern_return_t kr = task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count);
+    tl_log_line("memdiag TASK_VM_INFO frames=%lu kr=%d count=%u", frames, kr, count);
+    if (kr == KERN_SUCCESS) {
+        /* The SDK struct can be newer than the kernel. These are overlapping
+         * counters and ledger tags, not a sum or a Metal allocation tally. */
+        if (count >= TASK_VM_INFO_REV0_COUNT)
+            tl_log_line("memdiag vm B: resident=%llu internal=%llu compressed=%llu external=%llu reusable=%llu",
+                        (unsigned long long)vm.resident_size, (unsigned long long)vm.internal, (unsigned long long)vm.compressed,
+                        (unsigned long long)vm.external, (unsigned long long)vm.reusable);
+        if (count >= TASK_VM_INFO_REV1_COUNT)
+            tl_log_line("memdiag vm B: phys_footprint=%llu", (unsigned long long)vm.phys_footprint);
+        if (count >= TASK_VM_INFO_REV3_COUNT)
+            tl_log_line("memdiag ledger B: phys_peak=%lld purgeable_nonvolatile=%lld graphics_footprint=%lld graphics_footprint_compressed=%lld media_footprint=%lld media_footprint_compressed=%lld",
+                        (long long)vm.ledger_phys_footprint_peak, (long long)vm.ledger_purgeable_nonvolatile,
+                        (long long)vm.ledger_tag_graphics_footprint, (long long)vm.ledger_tag_graphics_footprint_compressed,
+                        (long long)vm.ledger_tag_media_footprint, (long long)vm.ledger_tag_media_footprint_compressed);
+        if (count >= TASK_VM_INFO_REV4_COUNT)
+            tl_log_line("memdiag vm B: limit_bytes_remaining=%llu", (unsigned long long)vm.limit_bytes_remaining);
+    }
+    /* tl_log_line also writes stderr, which HuskLog mirrors to husk.log. */
+    tl_mm_debug_sample();
+    tl_asset_debug_sample();
+}
+#endif
+
 /* Says every few seconds that the engine is alive, and how much memory the phone says is left: a silent death
  * leaves nothing else to tell a frozen game from a killed one, or a jetsam kill from a crash. */
 static void *heartbeat_thread(void *arg)
@@ -176,6 +210,10 @@ static void *heartbeat_thread(void *arg)
                     f, f - last, os_proc_available_memory() >> 20, va / 1073741824.0, guest_va / 1073741824.0);
 #else
         tl_log_line("unity: alive: %lu frames (+%lu)", f, f - last);
+#endif
+#if HUSK_TL_MEMORY_DEBUG
+        /* Match the 3-second steady heartbeat, including during startup. */
+        if (tick >= 40 || tick % 6 == 0) memory_debug_sample(f);
 #endif
         last = f;
         { extern volatile struct { uint64_t count, x21, impl, mask; } tl_va_clobber;

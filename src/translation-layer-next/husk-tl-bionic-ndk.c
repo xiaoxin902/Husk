@@ -5,6 +5,7 @@
  */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-bionic.h"
+#include "husk-tl-memory-debug.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -308,7 +309,87 @@ static int b_AConfiguration_getSdkVersion(tl_aconfig *c) { (void)c; return 34; }
 
 /* ---------------------------------------------------------------- assets */
 
-typedef struct { const uint8_t *data; size_t len; size_t pos; uint8_t *owned; char name[400]; } tl_asset;
+typedef struct tl_asset {
+    const uint8_t *data;
+    size_t len, pos;
+    uint8_t *owned;
+    char name[400];
+#if HUSK_TL_MEMORY_DEBUG
+    struct tl_asset *debug_prev, *debug_next;
+    unsigned debug_kind;
+#endif
+} tl_asset;
+
+#if HUSK_TL_MEMORY_DEBUG
+enum { ASSET_ZIP, ASSET_STORED, ASSET_OVERRIDE, ASSET_REPLACED, ASSET_KINDS };
+static const char *const g_asset_kind[] = { "zip-inflate", "apk-view", "override-file", "replaced" };
+static pthread_mutex_t g_asset_debug_lock = PTHREAD_MUTEX_INITIALIZER;
+static tl_asset *g_asset_open;
+static size_t g_asset_bytes[ASSET_KINDS], g_asset_peaks[ASSET_KINDS];
+
+static size_t asset_debug_bytes(const tl_asset *a)
+{
+    /* Requested allocation size where owned; logical view size for APK mappings. */
+    if (a->debug_kind == ASSET_OVERRIDE || a->debug_kind == ASSET_REPLACED) return a->len + 1;
+    return a->debug_kind == ASSET_ZIP && !a->len ? 1 : a->len;
+}
+
+static void asset_debug_open(tl_asset *a, unsigned kind)
+{
+    a->debug_kind = kind;
+    pthread_mutex_lock(&g_asset_debug_lock);
+    a->debug_next = g_asset_open;
+    if (g_asset_open) g_asset_open->debug_prev = a;
+    g_asset_open = a;
+    g_asset_bytes[kind] += asset_debug_bytes(a);
+    if (g_asset_bytes[kind] > g_asset_peaks[kind]) g_asset_peaks[kind] = g_asset_bytes[kind];
+    pthread_mutex_unlock(&g_asset_debug_lock);
+}
+
+static void asset_debug_close(tl_asset *a)
+{
+    pthread_mutex_lock(&g_asset_debug_lock);
+    if (a->debug_prev) a->debug_prev->debug_next = a->debug_next;
+    else g_asset_open = a->debug_next;
+    if (a->debug_next) a->debug_next->debug_prev = a->debug_prev;
+    g_asset_bytes[a->debug_kind] -= asset_debug_bytes(a);
+    pthread_mutex_unlock(&g_asset_debug_lock);
+}
+
+void tl_asset_debug_sample(void)
+{
+    struct { char name[97]; size_t len; unsigned kind; } top[3] = {0};
+    const tl_asset *largest[3] = {0};
+    size_t bytes[ASSET_KINDS], peak[ASSET_KINDS];
+    pthread_mutex_lock(&g_asset_debug_lock);
+    memcpy(bytes, g_asset_bytes, sizeof(bytes));
+    memcpy(peak, g_asset_peaks, sizeof(peak));
+    for (const tl_asset *a = g_asset_open; a; a = a->debug_next) {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (largest[i] && largest[i]->len >= a->len) continue;
+            for (unsigned j = 2; j > i; --j) largest[j] = largest[j - 1];
+            largest[i] = a;
+            break;
+        }
+    }
+    unsigned count = 0;
+    for (; count < 3 && largest[count]; ++count) {
+        const tl_asset *a = largest[count];
+        top[count].len = a->len;
+        top[count].kind = a->debug_kind;
+        for (unsigned j = 0; j < sizeof(top[count].name) - 1 && a->name[j]; ++j) {
+            unsigned char c = a->name[j];
+            top[count].name[j] = c >= 32 && c < 127 ? (char)c : '?';
+        }
+    }
+    pthread_mutex_unlock(&g_asset_debug_lock);
+    tl_log_line("memdiag AAsset lifetime B active/peak: zip_inflate=%zu/%zu apk_view_logical=%zu/%zu override=%zu/%zu replaced=%zu/%zu",
+                bytes[ASSET_ZIP], peak[ASSET_ZIP], bytes[ASSET_STORED], peak[ASSET_STORED],
+                bytes[ASSET_OVERRIDE], peak[ASSET_OVERRIDE], bytes[ASSET_REPLACED], peak[ASSET_REPLACED]);
+    for (unsigned i = 0; i < count; ++i)
+        tl_log_line("memdiag AAsset top %u: kind=%s logical_B=%zu name=%s", i + 1, g_asset_kind[top[i].kind], top[i].len, top[i].name);
+}
+#endif
 
 static void *b_AAssetManager_fromJava(void *env, void *obj) { (void)env; (void)obj; static int mgr; return &mgr; }
 
@@ -331,7 +412,12 @@ static void *b_AAssetManager_open(void *mgr, const char *name, int mode)
             if (buf && fread(buf, 1, (size_t)n, fp) == (size_t)n) {
                 fclose(fp);
                 tl_asset *a = calloc(1, sizeof(*a));
+                if (!a) { free(buf); return NULL; }
                 a->data = buf; a->len = (size_t)n; a->owned = buf;
+#if HUSK_TL_MEMORY_DEBUG
+                snprintf(a->name, sizeof(a->name), "%s", name);
+                asset_debug_open(a, ASSET_OVERRIDE);
+#endif
                 return a;
             }
             free(buf); fclose(fp);
@@ -347,6 +433,9 @@ static void *b_AAssetManager_open(void *mgr, const char *name, int mode)
             tl_log_line("assets: %s: %s", name, err);
             return NULL;
         }
+#if HUSK_TL_MEMORY_DEBUG
+        unsigned kind = owned ? ASSET_ZIP : ASSET_STORED;
+#endif
         /* Unity 6's Mimalloc aborts under AOT: its arena trim munmaps huge reservations that
          * can overlap dylibs. The Dynamic Heap allocator does not. */
         if (getenv("TL_NO_XMEM") && name && strstr(name, "boot.config")
@@ -357,13 +446,20 @@ static void *b_AAssetManager_open(void *mgr, const char *name, int mode)
                 memcpy(b, data, n); memcpy(b + n, extra, sizeof(extra) - 1);
                 if (owned) free((void *)data);
                 data = b; n += sizeof(extra) - 1; owned = true;
+#if HUSK_TL_MEMORY_DEBUG
+                kind = ASSET_REPLACED;
+#endif
                 tl_log_line("unity: boot.config: Mimalloc disabled (JIT-less)");
             }
         }
         tl_asset *a = calloc(1, sizeof(*a));
+        if (!a) { if (owned) free((void *)data); return NULL; }
         a->data = data; a->len = n;
         if (owned) a->owned = (uint8_t *)data;
         snprintf(a->name, sizeof(a->name), "%s", name);
+#if HUSK_TL_MEMORY_DEBUG
+        asset_debug_open(a, kind);
+#endif
         return a;
     }
     return NULL;
@@ -564,7 +660,15 @@ static const char *b_AAssetDir_getNextFileName(tl_assetdir *d) { return d && d->
 static void b_AAssetDir_close(tl_assetdir *d) { if (!d) return; for (size_t i = 0; i < d->n; i++) free(d->names[i]); free(d->names); free(d); }
 static unsigned long b_deflateBound(void *strm, unsigned long n) { (void)strm; return n + (n >> 12) + (n >> 14) + (n >> 25) + 13; }
 
-static void b_AAsset_close(tl_asset *a) { if (a) { free(a->owned); free(a); } }
+static void b_AAsset_close(tl_asset *a)
+{
+    if (!a) return;
+#if HUSK_TL_MEMORY_DEBUG
+    asset_debug_close(a);
+#endif
+    free(a->owned);
+    free(a);
+}
 static int b_AAsset_read(tl_asset *a, void *buf, size_t n)
 {
     size_t left = a->len - a->pos;

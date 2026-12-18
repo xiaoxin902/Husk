@@ -1,6 +1,9 @@
 name: Build Unity test IPA
 
 on:
+  push:
+    branches:
+      - test/unity-mem-diag
   workflow_dispatch:
     inputs:
       memory_debug:
@@ -13,11 +16,11 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 150
     env:
       HUSK_UNITY_TEST_IPA: '1'
-      HUSK_TEST_MEMORY_DEBUG: ${{ inputs.memory_debug && '1' || '0' }}
+      HUSK_TEST_MEMORY_DEBUG: ${{ (github.event_name == 'push' || inputs.memory_debug) && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,7 +36,9 @@ jobs:
           rustup target add aarch64-apple-ios
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          test -x /opt/homebrew/bin/meson && test -x /opt/homebrew/bin/ninja
+          command -v meson
+          command -v ninja
+          uname -m
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

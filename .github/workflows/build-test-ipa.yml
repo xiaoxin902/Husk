@@ -18,7 +18,6 @@ jobs:
     env:
       HUSK_UNITY_TEST_IPA: '1'
       HUSK_TEST_MEMORY_DEBUG: ${{ inputs.memory_debug && '1' || '0' }}
-      DD: ${{ runner.temp }}/husk-derived-data
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,6 +53,8 @@ jobs:
           echo "cb112407ef132dfcb1e5e1a9d4e6fefa89807822e65a9ffbdbb68ee442985405  $HUSK_D8" | shasum -a 256 -c -
           bash src/java-framework/build.sh build/java-runtime/husk-framework.dex
       - name: Build and ad-hoc sign Unity test IPA
+        env:
+          DD: ${{ runner.temp }}/husk-derived-data
         run: bash scripts/ci_build.sh "$GITHUB_WORKSPACE/build/Husk-Unity-Test.ipa"
       - name: Verify packed IPA layout, linkage and entitlements
         run: python3 .github/scripts/unity_test_ipa.py verify build/Husk-Unity-Test.tipa
@@ -68,5 +69,5 @@ jobs:
           name: Husk-Unity-Test-build-logs-${{ github.run_id }}
           path: |
             build/logs/
-            ${{ env.DD }}/build.log
+            ${{ runner.temp }}/husk-derived-data/build.log
           if-no-files-found: ignore

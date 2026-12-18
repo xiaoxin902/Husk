@@ -763,14 +763,12 @@ struct TLUnityScreen: UIViewRepresentable {
     func updateUIView(_ view: TLUnityUIView, context: Context) { view.onStats = onStats; view.onThreeFingerTap = onThreeFingerTap }
 }
 
-/// Polls the runtime for the status line and its log, ten times a second at most.
+/// Polls the runtime for status. The log preview has its own visible lifetime.
 @MainActor
 final class TLUnityModel: ObservableObject {
     @Published var state: Int32 = 0
     @Published var frames: UInt = 0
-    @Published var logText = ""
     private var timer: Timer?
-    private var ticks = 0
 
     func start() {
         timer?.invalidate()
@@ -782,14 +780,8 @@ final class TLUnityModel: ObservableObject {
     func stop() { timer?.invalidate(); timer = nil }
 
     private func poll() {
-        ticks += 1
         state = husk_unity_state()
         frames = husk_unity_frames()
-        if ticks % 4 == 0, let c = husk_tl_attempt_log() {
-            let text = String(cString: c)
-            free(c)
-            if text != logText { logText = text }
-        }
     }
 
     var statusText: String {
@@ -1052,30 +1044,61 @@ struct TLCocosAttemptView: View {
         .background(Color(white: 0.08))
     }
 
-    private var logPanel: some View {
+    private var logPanel: some View { TLAttemptLogPanel() }
+}
+
+private struct TLAttemptLogPanel: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var text = ""
+    @State private var lines: [Substring] = []
+
+    var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("ATTEMPT LOG").font(.technical(10, weight: .bold)).foregroundStyle(Theme.textDim)
+                Text("ATTEMPT LOG TAIL").font(.technical(10, weight: .bold)).foregroundStyle(Theme.textDim)
                 Spacer()
-                Button { UIPasteboard.general.string = model.logText } label: {
-                    Label("Copy", systemImage: "doc.on.doc").font(.system(size: 11))
+                Button { UIPasteboard.general.string = text } label: {
+                    Label("Copy tail", systemImage: "doc.on.doc").font(.system(size: 11))
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             ScrollViewReader { proxy in
                 ScrollView {
-                    Text(model.logText.isEmpty ? "Starting…" : model.logText)
-                        .font(.technical(10))
-                        .foregroundStyle(Theme.text)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(8)
-                        .textSelection(.enabled)
-                        .id("bottom")
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if lines.isEmpty { Text("Starting…") }
+                        ForEach(lines.indices, id: \.self) { index in
+                            Text(String(lines[index]))
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
+                    }
+                    .font(.technical(10))
+                    .foregroundStyle(Theme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .textSelection(.enabled)
                 }
-                .onChange(of: model.logText) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
+                .onChange(of: text) { _ in proxy.scrollTo("bottom", anchor: .bottom) }
             }
         }
         .background(Theme.bg.opacity(0.85))
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                refresh()
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) }
+                catch { break }
+            }
+        }
+    }
+
+    @MainActor private func refresh() {
+        guard let c = husk_tl_attempt_log_tail() else { return }
+        defer { free(c) }
+        let updated = String(cString: c)
+        guard updated != text else { return }
+        text = updated
+        lines = updated.split(separator: "\n", omittingEmptySubsequences: false)
+        if lines.last?.isEmpty == true { lines.removeLast() }
     }
 }
 

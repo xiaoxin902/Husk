@@ -73,6 +73,8 @@ int  husk_tl_attempt_start(const char *const *apks, int count, int seconds);
 bool husk_tl_attempt_done(int *exit_code);
 int  husk_tl_attempt_frames(void);
 char *husk_tl_attempt_log(void);
+/* UI preview (caller frees): at most 32 KiB and 200 lines. */
+char *husk_tl_attempt_log_tail(void);
 void husk_tl_attempt_stop(void);
 void husk_tl_attempt_reset(void);
 

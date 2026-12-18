@@ -1959,6 +1959,38 @@ char *husk_tl_attempt_log(void)
     return out;
 }
 
+char *husk_tl_attempt_log_tail(void)
+{
+    enum { max_bytes = 32 * 1024, max_lines = 200 };
+    pthread_mutex_lock(&g_log_mutex);
+    const char *buf = g_run.log.buf;
+    size_t end = g_run.log.len, start = end;
+    char *out;
+    if (!buf || g_run.log.failed) {
+        out = strdup(g_run.log.failed ? "(log lost: out of memory)\n" : "");
+    } else {
+        size_t floor = end > max_bytes ? end - max_bytes : 0;
+        unsigned lines = 0;
+        while (start > floor) {
+            if (buf[start - 1] == '\n' && start != end && ++lines == max_lines) break;
+            --start;
+        }
+        /* The byte cut can land inside a line or a UTF-8 codepoint. */
+        if (start == floor && start && buf[start - 1] != '\n') {
+            const char *next = memchr(buf + start, '\n', end - start);
+            if (next && next + 1 < buf + end) start = (size_t)(next + 1 - buf);
+            else while (start < end && ((unsigned char)buf[start] & 0xc0) == 0x80) ++start;
+        }
+        out = malloc(end - start + 1);
+        if (out) {
+            memcpy(out, buf + start, end - start);
+            out[end - start] = '\0';
+        }
+    }
+    pthread_mutex_unlock(&g_log_mutex);
+    return out;
+}
+
 int husk_tl_attempt_frames(void)
 {
     pthread_mutex_lock(&g_run.frame_mutex);

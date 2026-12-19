@@ -11,8 +11,13 @@ fetch() {
     local url="$1" file="$DL/$(basename "$1")"
     if [ -s "$file" ]; then echo "[skip] $(basename "$file")"; return 0; fi
     echo "[get ] $(basename "$file")"
-    curl -fL --retry 3 --retry-delay 5 -o "$file.part" "$url" || { echo "[FAIL] $url"; return 1; }
-    mv "$file.part" "$file"
+    local opts=(--retry 3 --retry-delay 5)
+    if [ "${HUSK_UNITY_TEST_IPA:-0}" = 1 ]; then
+        opts+=(--connect-timeout 15 --retry-connrefused)
+    fi
+    curl -fL "${opts[@]}" -o "${file:?}.part" "$url" && mv "${file:?}.part" "$file" && return 0
+    echo "[FAIL] download $(basename "$file"): $url" >&2
+    return 1
 }
 
 unpack() {
@@ -25,10 +30,25 @@ unpack() {
 }
 
 rc=0
-for u in "$FFI_SRC" "$ICONV_SRC" "$GETTEXT_SRC" "$GLIB_SRC" "$PIXMAN_SRC" "$SLIRP_SRC" "$QEMU_SRC"; do
-    fetch "$u" || rc=1
+sources=("$FFI_SRC")
+# The Unity CI stages use neither of these GNU source trees.
+if [ "${HUSK_UNITY_TEST_IPA:-0}" != 1 ]; then
+    sources+=("$ICONV_SRC" "$GETTEXT_SRC")
+fi
+sources+=("$GLIB_SRC" "$PIXMAN_SRC" "$SLIRP_SRC" "$QEMU_SRC")
+ready=()
+for u in "${sources[@]}"; do
+    if fetch "$u"; then
+        ready+=("$u")
+    else
+        rc=1
+        if [ "${HUSK_UNITY_TEST_IPA:-0}" = 1 ]; then
+            echo "::error title=Source download failed::$(basename "$u")" >&2
+            exit 1
+        fi
+    fi
 done
-for u in "$FFI_SRC" "$ICONV_SRC" "$GETTEXT_SRC" "$GLIB_SRC" "$PIXMAN_SRC" "$SLIRP_SRC" "$QEMU_SRC"; do
+for u in ${ready[@]+"${ready[@]}"}; do
     unpack "$u" || rc=1
 done
 

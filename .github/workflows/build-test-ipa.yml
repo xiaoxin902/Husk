@@ -37,7 +37,7 @@ jobs:
           # outside Homebrew's externally managed Python installation.
           python_modules="$RUNNER_TEMP/husk-python-modules"
           export PYTHONPATH="$python_modules${PYTHONPATH:+:$PYTHONPATH}"
-          /opt/homebrew/bin/python3 -m pip install --only-binary=:all: --target "$python_modules" 'PyYAML==6.0.3'
+          /opt/homebrew/bin/python3 -m pip install --only-binary=:all: --target "$python_modules" 'PyYAML==6.0.5'
           test "$(command -v python3)" = /opt/homebrew/bin/python3
           /opt/homebrew/bin/python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
           printf 'PYTHONPATH=%s\n' "$PYTHONPATH" >> "$GITHUB_ENV"

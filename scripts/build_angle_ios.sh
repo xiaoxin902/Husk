@@ -62,8 +62,12 @@ angle_build () {
 
     # Xcode 26.3 diagnoses ANGLE's SimpleMutex std::mutex annotations.
     # Keep those diagnostics visible without making them fatal in the test IPA.
+    # The public iOS SDK cannot link the private WebGPU framework. Disable
+    # its backend at the source so the Metal EGL/GLES build stays intact.
+    local test_settings=()
     local cxxflags='$(inherited) -Wno-unguarded-availability-new'
     if [ "${HUSK_UNITY_TEST_IPA:-0}" = 1 ]; then
+        test_settings=(ENABLE_WEBGL_WEBGPU=NO)
         cxxflags+=' -Wno-error=thread-safety-attributes -Wno-error=thread-safety-analysis'
     fi
 
@@ -76,6 +80,7 @@ angle_build () {
         IPHONEOS_DEPLOYMENT_TARGET="15.5" \
         OTHER_CFLAGS='$(inherited) -Wno-unguarded-availability-new' \
         OTHER_CPLUSPLUSFLAGS="$cxxflags" \
+        ${test_settings[@]+"${test_settings[@]}"} \
         ${ldflags[@]+"${ldflags[@]}"} \
         > "$LOG" 2>&1 \
       || { echo "ANGLE build failed; last errors:" >&2

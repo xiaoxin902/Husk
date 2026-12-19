@@ -33,11 +33,20 @@ jobs:
           # the ephemeral runner rather than relying on DEVELOPER_DIR alone.
           sudo xcode-select --switch /Applications/Xcode_26.3.app/Contents/Developer
           brew install meson ninja pkgconf xcodegen qemu cmake
+          # virglrenderer resolves python3 from PATH. Keep its extra module
+          # outside Homebrew's externally managed Python installation.
+          python_modules="$RUNNER_TEMP/husk-python-modules"
+          export PYTHONPATH="$python_modules${PYTHONPATH:+:$PYTHONPATH}"
+          /opt/homebrew/bin/python3 -m pip install --only-binary=:all: --target "$python_modules" 'PyYAML==6.0.3'
+          test "$(command -v python3)" = /opt/homebrew/bin/python3
+          /opt/homebrew/bin/python3 -c 'import yaml; print("PyYAML", yaml.__version__)'
+          printf 'PYTHONPATH=%s\n' "$PYTHONPATH" >> "$GITHUB_ENV"
           rustup target add aarch64-apple-ios
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
-          command -v meson
-          command -v ninja
+          for tool in meson ninja pkg-config make cmake cargo xcodegen codesign otool rsync zip bunzip2; do
+            command -v "$tool" || { echo "::error::Missing host tool: $tool"; exit 1; }
+          done
           uname -m
       - uses: actions/setup-java@v4
         with:

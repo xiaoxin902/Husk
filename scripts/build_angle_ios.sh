@@ -60,6 +60,13 @@ angle_build () {
         ldflags=("OTHER_LDFLAGS=\$(inherited) -Wl,-alias_list,$1")
     fi
 
+    # Xcode 26.3 diagnoses ANGLE's SimpleMutex std::mutex annotations.
+    # Keep those diagnostics visible without making them fatal in the test IPA.
+    local cxxflags='$(inherited) -Wno-unguarded-availability-new'
+    if [ "${HUSK_UNITY_TEST_IPA:-0}" = 1 ]; then
+        cxxflags+=' -Wno-error=thread-safety-attributes -Wno-error=thread-safety-analysis'
+    fi
+
     env -i PATH="$PATH" HOME="$HOME" xcodebuild archive \
         -archivePath "ANGLE" -scheme "ANGLE" \
         -sdk iphoneos -arch arm64 -configuration Release \
@@ -68,7 +75,7 @@ angle_build () {
         WK_AVAILABILITY_OVERLAY_FLAGS="" WK_AVAILABILITY_OVERLAY_SWIFT_FLAGS="" \
         IPHONEOS_DEPLOYMENT_TARGET="15.5" \
         OTHER_CFLAGS='$(inherited) -Wno-unguarded-availability-new' \
-        OTHER_CPLUSPLUSFLAGS='$(inherited) -Wno-unguarded-availability-new' \
+        OTHER_CPLUSPLUSFLAGS="$cxxflags" \
         ${ldflags[@]+"${ldflags[@]}"} \
         > "$LOG" 2>&1 \
       || { echo "ANGLE build failed; last errors:" >&2

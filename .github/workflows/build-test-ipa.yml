@@ -48,6 +48,27 @@ jobs:
             command -v "$tool" || { echo "::error::Missing host tool: $tool"; exit 1; }
           done
           uname -m
+      - name: Adapt and check StikJIT interfaces for Xcode 26.3
+        run: |
+          set -euo pipefail
+          cd src/app/Frameworks/StikJIT.xcframework/ios-arm64
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          modules = Path('StikJIT.framework/Modules/StikJIT.swiftmodule')
+          for variant in ('', '.private'):
+              path = modules / f'arm64-apple-ios{variant}.swiftinterface'
+              text = path.read_text()
+              # The module and its public enum share the name StikJIT.
+              text = text.replace('StikJIT::StikJIT.StikJIT::', 'StikJIT.')
+              text = re.sub(r'\bStikJIT::(?=DDIPaths\b|DeveloperDiskImageService\b)', '', text)
+              text = re.sub(r'\b(Swift|Foundation|_Concurrency)::', r'\1.', text)
+              if '::' in text or 'StikJIT.StikJIT.' in text:
+                  raise SystemExit(f'Unhandled Swift qualifier in {path}')
+              path.write_text(text)
+          PY
+          printf 'import StikJIT\n' | xcrun --sdk iphoneos swiftc -typecheck -swift-version 5 -target arm64-apple-ios17.4 -F "$PWD" -
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

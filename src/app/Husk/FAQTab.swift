@@ -11,7 +11,7 @@ struct FAQTab: View {
         guard !q.isEmpty else { return FAQ.sections }
         return FAQ.sections.compactMap { s in
             let items = s.items.filter { $0.question.localizedCaseInsensitiveContains(q) || $0.answer.localizedCaseInsensitiveContains(q) }
-            return items.isEmpty ? nil : FAQ.Section(title: s.title, symbol: s.symbol, items: items)
+            return items.isEmpty ? nil : FAQ.Section(title: s.titleKey, symbol: s.symbol, items: items)
         }
     }
 
@@ -41,7 +41,7 @@ private struct FAQRow: View {
 
     var body: some View {
         DisclosureGroup(isExpanded: Binding(get: { open || expanded }, set: { open = $0 })) {
-            Text(.init(item.answer))
+            Text((try? AttributedString(markdown: item.answer, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(item.answer))
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -53,8 +53,32 @@ private struct FAQRow: View {
 }
 
 enum FAQ {
-    struct Item: Identifiable { let question: String; let answer: String; var id: String { question } }
-    struct Section: Identifiable { let title: String; let symbol: String; let items: [Item]; var id: String { title } }
+    struct Item: Identifiable {
+        let id: String
+        let question: String
+        let answer: String
+
+        init(question: String, answer: String) {
+            id = question
+            self.question = Bundle.main.localizedString(forKey: question, value: question, table: nil)
+            self.answer = Bundle.main.localizedString(forKey: answer, value: answer, table: nil)
+        }
+    }
+
+    struct Section: Identifiable {
+        let titleKey: String
+        let title: String
+        let symbol: String
+        let items: [Item]
+        var id: String { titleKey }
+
+        init(title: String, symbol: String, items: [Item]) {
+            titleKey = title
+            self.title = Bundle.main.localizedString(forKey: title, value: title, table: nil)
+            self.symbol = symbol
+            self.items = items
+        }
+    }
 
     static let sections: [Section] = [
         Section(title: "JIT", symbol: "bolt.fill", items: [

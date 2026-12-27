@@ -326,6 +326,7 @@ targets:
     platform: iOS
     deploymentTarget: "16.1"
     sources:
+      # Includes this extension's own localized InfoPlist and Localizable tables.
       - path: HuskDownloadsWidget
       - path: Shared
     settings:

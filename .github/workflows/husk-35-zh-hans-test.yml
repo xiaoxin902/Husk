@@ -1,0 +1,38 @@
+name: Husk 3.5 zh-Hans (no PS4) — build verification
+
+on:
+  push:
+    branches: [ci/husk-3.5-zh-hans]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'xiaoxin902/Husk' && github.ref == 'refs/heads/ci/husk-3.5-zh-hans'
+    runs-on: xcode-27
+    timeout-minutes: 120
+    env:
+      HUSK_CI_ZH_HANS_NO_PS4: '1'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Prepare native build tools
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version | tee "$RUNNER_TEMP/husk-xcode.txt"
+          grep -q '^Xcode 27\.' "$RUNNER_TEMP/husk-xcode.txt"
+          xcrun --sdk iphoneos --show-sdk-version
+          brew install meson ninja pkgconf xcodegen qemu cmake
+          # virglrenderer invokes the Homebrew Python; add its module without
+          # altering that interpreter's global site-packages.
+          python_modules="$RUNNER_TEMP/husk-python-modules"
+          /opt/homebrew/bin/python3 -m pip install --only-binary=:all: --target "$python_modules" 'PyYAML==6.0.5'
+          printf 'PYTHONPATH=%s\n' "$python_modules" >> "$GITHUB_ENV"
+          rustup target add aarch64-apple-ios
+      - name: Build and verify unsigned iPhoneOS bundle (no PS4)
+        run: bash .github/scripts/verify-husk-35-zh-hans.sh

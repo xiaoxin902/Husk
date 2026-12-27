@@ -435,3 +435,10 @@
 "Email" = "メール";
 "Privacy policy" = "プライバシーポリシー";
 "View on Google Play" = "Google Play で表示";
+
+"Metadata for one of your apps has been updated. Would you like to download the update?" = "1個のアプリのメタデータが更新されました。アップデートをダウンロードしますか？";
+"Metadata for %lld of your apps has been updated. Would you like to download the updates?" = "%lld個のアプリのメタデータが更新されました。アップデートをダウンロードしますか？";
+"%lld downloads" = "%lld件のダウンロード";
+"Sent with it: %@, iOS %@, Husk build %@, %@. It shows on itslevii.dev for everyone." = "送信される情報: %1$@、iOS %2$@、Huskビルド %3$@、%4$@。itslevii.dev 上で全員に公開されます。";
+"JIT from %@" = "JIT (%@)";
+"Play without JIT" = "JITなしでプレイ";

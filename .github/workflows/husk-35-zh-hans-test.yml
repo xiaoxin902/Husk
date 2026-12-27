@@ -34,5 +34,14 @@ jobs:
           /opt/homebrew/bin/python3 -m pip install --only-binary=:all: --target "$python_modules" 'PyYAML==6.0.5'
           printf 'PYTHONPATH=%s\n' "$python_modules" >> "$GITHUB_ENV"
           rustup target add aarch64-apple-ios
-      - name: Build and verify unsigned iPhoneOS bundle (no PS4)
+      - name: Build, sign and verify no-PS4 TIPA
+        id: package
         run: bash .github/scripts/verify-husk-35-zh-hans.sh
+      - name: Upload verified test TIPA
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Husk-3.5-zh-Hans-no-PS4
+          path: ${{ steps.package.outputs.path }}
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

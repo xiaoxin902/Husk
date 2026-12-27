@@ -18,7 +18,7 @@ cd "$source_tree"
 
 trap 'echo "::error::Husk no-PS4 validation failed at line $LINENO"; for log in "$source_tree"/build/logs/*.log; do if [[ -f "$log" ]]; then echo "--- ${log##*/}"; tail -n 25 "$log"; fi; done' ERR
 
-for tool in meson ninja pkg-config qemu-img make cmake cargo xcodegen xcodebuild xcrun rsync bunzip2; do
+for tool in meson ninja pkg-config qemu-img make cmake cargo xcodegen xcodebuild xcrun rsync bunzip2 codesign ditto zip; do
     command -v "$tool" >/dev/null || { echo "::error::Missing build tool: $tool"; exit 1; }
 done
 
@@ -27,6 +27,7 @@ printf 'import StikJIT\n' | xcrun --sdk iphoneos swiftc -typecheck -swift-versio
     -target arm64-apple-ios26.0 -F src/app/Frameworks/StikJIT.xcframework/ios-arm64 -
 
 python3 .github/scripts/verify_husk_35_zh_hans.py prepare
+python3 .github/scripts/verify_husk_35_zh_hans.py prepare-packager
 
 # Use the same public UTM source archive as scripts/sources.sh; verify it
 # before the upstream script unpacks it. No binaries come from a Husk IPA.
@@ -58,3 +59,10 @@ xcodebuild -project src/app/Husk.xcodeproj -scheme Husk -sdk iphoneos -configura
 
 app="$work/derived-data/Build/Products/Release-iphoneos/Husk.app"
 python3 .github/scripts/verify_husk_35_zh_hans.py verify "$app"
+
+output_dir="${RUNNER_TEMP:?}/husk35-verified-artifact"
+mkdir "$output_dir"
+archive="$output_dir/Husk-3.5-zh-Hans-no-PS4.tipa"
+DD="$work/derived-data" bash scripts/package_ipa_ci_only.sh --trollstore "$archive"
+python3 .github/scripts/verify_husk_35_zh_hans.py verify-archive "$archive"
+printf 'path=%s\n' "$archive" >> "${GITHUB_OUTPUT:?}"
